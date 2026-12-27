@@ -1,3 +1,4 @@
+
 pipeline {
     agent any
 
@@ -5,6 +6,21 @@ pipeline {
         stage('Start') {
             steps {
                 echo 'Starting AI Failure Analyzer...'
+            }
+        }
+
+        stage('Install Dependencies') {
+            steps {
+                sh 'python3 -m pip install -r requirements.txt'
+            }
+        }
+
+        stage('Automated Tests') {
+            steps {
+                sh '''
+                    python3 -m pip install pytest httpx
+                    python3 -m pytest -v
+                '''
             }
         }
 
@@ -35,12 +51,12 @@ pipeline {
 
     post {
         success {
-            echo 'Docker image built successfully!'
+            echo 'All tests passed and Docker image built successfully!'
             archiveArtifacts artifacts: 'docker-build.log'
         }
 
         failure {
-            echo 'Docker build failed! Sending logs to AI Analyzer...'
+            echo 'Pipeline failed! Sending logs to AI Analyzer...'
 
             sh '''
                 mkdir -p reports
@@ -48,9 +64,14 @@ pipeline {
                 python3 - <<'PY'
 import json
 import urllib.request
+from pathlib import Path
 
-with open("docker-build.log") as file:
-    logs = file.read()
+log_file = Path("docker-build.log")
+
+if log_file.exists():
+    logs = log_file.read_text()
+else:
+    logs = "Pipeline failed during installation or automated testing. Check Jenkins console output."
 
 data = json.dumps({"log_text": logs}).encode("utf-8")
 
@@ -61,14 +82,18 @@ request = urllib.request.Request(
     method="POST"
 )
 
-with urllib.request.urlopen(request, timeout=120) as response:
-    result = json.loads(response.read().decode())
+try:
+    with urllib.request.urlopen(request, timeout=120) as response:
+        result = json.loads(response.read().decode())
 
-with open("reports/ai-analysis.json", "w") as file:
-    json.dump(result, file, indent=4)
+    with open("reports/ai-analysis.json", "w") as file:
+        json.dump(result, file, indent=4)
 
-print("AI report generated successfully.")
-print(json.dumps(result, indent=4))
+    print("AI report generated successfully.")
+    print(json.dumps(result, indent=4))
+
+except Exception as error:
+    print(f"AI analysis could not be completed: {error}")
 PY
             '''
 
@@ -77,3 +102,4 @@ PY
         }
     }
 }
+
