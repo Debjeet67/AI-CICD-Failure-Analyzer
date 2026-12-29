@@ -5,48 +5,52 @@ pipeline {
     stages {
         stage('Start') {
             steps {
-                echo 'Starting AI Failure Analyzer...'
+                echo 'Starting AI Failure Analyzer failure test...'
             }
         }
 
         stage('Install Dependencies') {
-    steps {
-        sh '''
-            python3 -m venv .venv
-            .venv/bin/python -m pip install --upgrade pip
-            .venv/bin/python -m pip install -r requirements.txt
-            .venv/bin/python -m pip install httpx
-        '''
-    }
-}
+            steps {
+                sh '''
+                    python3 -m venv .venv
+                    .venv/bin/python -m pip install -r requirements.txt
+                '''
+            }
+        }
 
-stage('Automated Tests') {
-    steps {
-        sh '''
-            .venv/bin/python -m pytest -v
-        '''
-    }
-}
+        stage('Automated Tests') {
+            steps {
+                sh '.venv/bin/python -m pytest -v'
+            }
+        }
 
-        stage('Docker Build') {
+        stage('Docker Build Failure Test') {
             steps {
                 script {
                     def status = sh(
                         script: '''
+                            cat > Dockerfile.test <<'EOF'
+FROM python:3.12-slim
+WORKDIR /app
+RUN echo "Simulating a Docker build failure" && exit 1
+EOF
+
                             set +e
                             docker build --no-cache --progress=plain \
-                                -t ai-failure-analyzer:latest . \
-                                > docker-build.log 2>&1
+                                -f Dockerfile.test \
+                                -t ai-failure-analyzer:failure-test . \
+                                > docker-build-failure.log 2>&1
 
                             BUILD_STATUS=$?
-                            cat docker-build.log
+                            cat docker-build-failure.log
+                            echo "Docker build exit code: $BUILD_STATUS"
                             exit $BUILD_STATUS
                         ''',
                         returnStatus: true
                     )
 
                     if (status != 0) {
-                        error("Docker build failed with exit code: ${status}")
+                        error("Expected Docker build failure detected: ${status}")
                     }
                 }
             }
@@ -54,13 +58,8 @@ stage('Automated Tests') {
     }
 
     post {
-        success {
-            echo 'All tests passed and Docker image built successfully!'
-            archiveArtifacts artifacts: 'docker-build.log'
-        }
-
         failure {
-            echo 'Pipeline failed! Sending logs to AI Analyzer...'
+            echo 'Docker build failed! Sending actual failure logs to Gemini...'
 
             sh '''
                 mkdir -p reports
@@ -70,12 +69,8 @@ import json
 import urllib.request
 from pathlib import Path
 
-log_file = Path("docker-build.log")
-
-if log_file.exists():
-    logs = log_file.read_text()
-else:
-    logs = "Pipeline failed during installation or automated testing. Check Jenkins console output."
+log_file = Path("docker-build-failure.log")
+logs = log_file.read_text() if log_file.exists() else "Docker failure log not found."
 
 data = json.dumps({"log_text": logs}).encode("utf-8")
 
@@ -90,8 +85,9 @@ try:
     with urllib.request.urlopen(request, timeout=120) as response:
         result = json.loads(response.read().decode())
 
-    with open("reports/ai-analysis.json", "w") as file:
-        json.dump(result, file, indent=4)
+    Path("reports/ai-analysis.json").write_text(
+        json.dumps(result, indent=4)
+    )
 
     print("AI report generated successfully.")
     print(json.dumps(result, indent=4))
@@ -101,7 +97,7 @@ except Exception as error:
 PY
             '''
 
-            archiveArtifacts artifacts: 'docker-build.log,reports/ai-analysis.json',
+            archiveArtifacts artifacts: 'docker-build-failure.log,reports/ai-analysis.json',
                 allowEmptyArchive: true
         }
     }
